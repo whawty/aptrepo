@@ -502,6 +502,58 @@ class AptRepoTestCase(unittest.TestCase):
         )
         self.assertTrue((inc / "failed" / "hello_1.0_amd64.changes").is_file())
 
+    # -- restricted components ---------------------------------------------
+
+    def _repo_json(self) -> dict:
+        import json
+        return json.loads((self.base / "repo.json").read_text())
+
+    def test_restricted_components_reach_repo_json(self):
+        """The web UI learns from repo.json which components need a password.
+
+        Nothing in aptrepo enforces the restriction -- the web server does --
+        but the UI has to know, or it would request the protected index and
+        make every visitor's browser ask for a password.
+        """
+        self.write_config(dists={
+            "bookworm": {"components": "[main, restricted]",
+                         "restricted_components": "[restricted]"},
+            "noble":    {"components": "[main]"},
+        })
+        self.aptrepo("init")
+
+        dists = self._repo_json()["dists"]
+        self.assertEqual(dists["bookworm"]["restricted_components"], ["restricted"])
+        self.assertIn("restricted", dists["bookworm"]["components"],
+                      "a restricted component is still a component of the dist")
+        self.assertEqual(dists["noble"]["restricted_components"], [],
+                         "a dist that restricts nothing must say so explicitly, "
+                         "so the UI need not treat the key as optional")
+
+    def test_restricted_components_accepts_a_bare_string(self):
+        """One component may be given without list syntax, as elsewhere."""
+        self.write_config(dists={
+            "bookworm": {"components": "[main, restricted]",
+                         "restricted_components": "restricted"},
+        })
+        self.aptrepo("init")
+        self.assertEqual(
+            self._repo_json()["dists"]["bookworm"]["restricted_components"],
+            ["restricted"])
+
+    def test_restricted_components_rejects_unknown_component(self):
+        """A typo would silently protect nothing, so it must be refused."""
+        self.write_config(dists={
+            "bookworm": {"components": "[main, restricted]",
+                         "restricted_components": "[restrcted]"},
+        })
+        result = self.aptrepo("init", expect_success=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("restricted_components", result.stderr)
+        self.assertIn("restrcted", result.stderr)
+        self.assertFalse((self.base / "repo.json").exists(),
+                         "nothing should be written when the config is refused")
+
     # -- ingest reporting and --dry-run ------------------------------------
 
     @staticmethod

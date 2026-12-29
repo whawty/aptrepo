@@ -167,6 +167,24 @@ header .subtitle {
 }
 .ms-option label { cursor: pointer; flex: 1; }
 
+/* ---------- restricted-component note ---------- */
+#status .auth-note { color: var(--danger); }
+.link-btn {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text-dim);
+  font: inherit;
+  padding: 1px 8px;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s;
+}
+.link-btn:hover:not(:disabled), .link-btn:focus-visible {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.link-btn:disabled { opacity: 0.6; cursor: default; }
+
 /* ---------- reload button ---------- */
 .reload-btn {
   display: inline-flex;
@@ -355,6 +373,8 @@ mark {
 
 <div id="status">
   <span id="status-text">Select a distribution to begin.</span>
+  <span id="auth-note" class="auth-note" hidden></span>
+  <button id="signin" class="link-btn" type="button" hidden>Sign in</button>
 </div>
 
 <div class="table-wrap">
@@ -674,19 +694,78 @@ let repoMeta   = {};   // from repo.json
 let distCtrl, compCtrl, archCtrl;
 let loadToken = 0;     // increments per load; stale responses are discarded
 
-function setStatus(msg, count) {
-  document.getElementById('status-text').textContent = msg;
+// *badge* is the whole text of the count badge, or undefined for no badge.
+// The count lives there and nowhere else, so that it is never read twice.
+function setStatus(msg, badge) {
+  const text = document.getElementById('status-text');
+  text.textContent = msg;
+  // An empty message would still take up a gap in the flex row.
+  text.hidden = !msg;
+
   const pill = document.getElementById('status-pill');
-  if (count !== undefined) {
+  if (badge !== undefined) {
     if (!pill) {
       const p = document.createElement('span');
       p.className = 'pill'; p.id = 'status-pill';
-      document.getElementById('status').appendChild(p);
+      // Right after the message, so that anything added to the status bar
+      // later (such as the restricted-components note) cannot come between
+      // the two.
+      text.insertAdjacentElement('afterend', p);
     }
-    document.getElementById('status-pill').textContent = `${count} packages`;
+    document.getElementById('status-pill').textContent = badge;
   } else if (pill) {
     pill.remove();
   }
+}
+
+function packageCount(n, total) {
+  const unit = (total === undefined ? n : total) === 1 ? 'package' : 'packages';
+  return total === undefined || n === total
+    ? `${n} ${unit}`
+    : `${n} of ${total} ${unit}`;
+}
+
+// ─── Restricted components ───────────────────────────────────────────────────
+// A component can be kept behind HTTP basic auth in the web server.  The UI
+// must not request such a component on its own, because a browser opens its
+// password dialog the moment it is challenged -- which would ask every
+// visitor for a password they are not expected to have.  repo.json therefore
+// lists the components that need one (restricted_components in aptrepo.yml),
+// and they are left out until someone asks for them with the "Sign in"
+// button.  Nothing here enforces the restriction; the web server does that.
+let showRestricted = false;   // set once the visitor has signed in
+
+function restrictedIn(dist) {
+  const info = repoMeta.dists && repoMeta.dists[dist];
+  return (info && info.restricted_components) || [];
+}
+
+// "<dist>/<component>" for every restricted component of the selected dists.
+function restrictedSelection(selectedDists, selectedComps) {
+  const out = [];
+  for (const dist of selectedDists) {
+    for (const comp of restrictedIn(dist)) {
+      if (selectedComps.includes(comp)) out.push(`${dist}/${comp}`);
+    }
+  }
+  return out.sort();
+}
+
+function updateAuthNote(hidden) {
+  const note = document.getElementById('auth-note');
+  const btn  = document.getElementById('signin');
+  if (hidden.length === 0) {
+    note.hidden = true;
+    note.textContent = '';
+    btn.hidden = true;
+    return;
+  }
+  note.textContent = hidden.length === 1
+    ? `${hidden[0]} needs a password and is not shown.`
+    : `${hidden.length} components need a password and are not shown: ` +
+      `${hidden.join(', ')}.`;
+  note.hidden = false;
+  btn.hidden = false;
 }
 
 // ─── Fetch + parse Packages files ────────────────────────────────────────────
@@ -697,12 +776,18 @@ async function loadPackages(selectedDists, selectedComps, selectedArchs,
 
   const base = repoBase();
 
+  // Leave the password-protected components alone unless the visitor has
+  // signed in; requesting them is what makes the browser prompt.
+  const hidden = showRestricted ? [] : restrictedSelection(selectedDists, selectedComps);
+  const isHidden = (dist, comp) => !showRestricted && restrictedIn(dist).includes(comp);
+
   const fetches = [];
   for (const dist of selectedDists) {
     const distInfo = repoMeta.dists[dist];
     if (!distInfo) continue;
     for (const comp of selectedComps) {
       if (!distInfo.components.includes(comp)) continue;
+      if (isHidden(dist, comp)) continue;
       for (const arch of distInfo.architectures) {
         if (!selectedArchs.includes(arch)) continue;
         const url = `${base}/dists/${dist}/${comp}/binary-${arch}/Packages`;
@@ -735,6 +820,8 @@ async function loadPackages(selectedDists, selectedComps, selectedArchs,
     if (!seen.has(key)) { seen.add(key); merged.push(pkg); }
   });
   allPackages = merged;
+
+  updateAuthNote(hidden);
 
   renderTable();
 }
@@ -775,7 +862,11 @@ function renderTable() {
     emptyMsg.textContent = allPackages.length === 0
       ? 'Select a distribution to load packages.'
       : 'No packages match your filter.';
-    setStatus(allPackages.length === 0 ? 'No packages loaded.' : `0 of ${allPackages.length} packages`);
+    if (allPackages.length === 0) {
+      setStatus('No packages loaded.');
+    } else {
+      setStatus('', packageCount(0, allPackages.length));
+    }
     return;
   }
 
@@ -810,10 +901,7 @@ function renderTable() {
 
   const shown = filtered.length;
   const total = allPackages.length;
-  setStatus(
-    shown === total ? `${total} packages` : `${shown} of ${total} packages`,
-    shown
-  );
+  setStatus('', packageCount(shown, total));
 }
 
 // ─── Init ─────────────────────────────────────────────────────────────────────
@@ -917,6 +1005,39 @@ async function reload() {
   }
 }
 
+// Fetching a protected index is what makes the browser ask for a password,
+// so it happens here and nowhere else: once, on one index, because the
+// visitor pressed the button.  If they get in, the browser caches the
+// credentials for the rest of the session and the restricted components are
+// shown from then on.
+async function signIn() {
+  const selDists = distCtrl.getSelected();
+  const selComps = compCtrl.getSelected();
+  const target = restrictedSelection(selDists, selComps)[0];
+  if (!target) return;
+
+  const [dist, comp] = target.split('/');
+  const arch = (repoMeta.dists[dist].architectures || [])[0];
+  const btn = document.getElementById('signin');
+  btn.disabled = true;
+  try {
+    const r = await fetch(
+      `${repoBase()}/dists/${dist}/${comp}/binary-${arch}/Packages`,
+      { cache: 'reload' });
+    if (r.ok) {
+      showRestricted = true;
+      await reload();
+      return;
+    }
+    setStatus('Sign-in failed; the restricted components stay hidden.');
+  } catch (e) {
+    // A cancelled dialog shows up as a failed request.
+    setStatus('Sign-in was cancelled; the restricted components stay hidden.');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 function onFilterChange(fresh = false) {
   writeFilterParams();
   const selDists = distCtrl.getSelected();
@@ -936,6 +1057,7 @@ document.getElementById('search').addEventListener('input', () => {
   writeFilterParams();
 });
 document.getElementById('reload').addEventListener('click', reload);
+document.getElementById('signin').addEventListener('click', signIn);
 
 init();
 </script>

@@ -52,6 +52,19 @@ dists:
       - arm64
       - armhf
 
+  # Dist with a component that the web server keeps behind a password.
+  # This does not restrict anything by itself -- the web server does that (see
+  # nginx-vhost-example.conf).  Listing it here only tells the web UI, which
+  # then leaves that component alone instead of making every visitor's browser
+  # ask for a password.  Visitors who have one can press "Sign in" in the UI.
+  bullseye:
+    description: "Debian 11 (Bullseye) packages"
+    components:
+      - main
+      - restricted
+    restricted_components:
+      - restricted
+
   # Dist with multiple components and its own signing key
   noble:
     description: "Ubuntu 24.04 (Noble) packages"

@@ -893,6 +893,9 @@ def build_repo_json(cfg: dict) -> dict:
             "components":    dist_cfg["components"],
             "architectures": dist_cfg["architectures"],
             "description":   dist_cfg.get("description") or "",
+            # Tells the web UI which components need a password, so that it can
+            # avoid requesting them and triggering the browser's login dialog.
+            "restricted_components": dist_cfg.get("restricted_components", []),
         }
     return {"dists": dists_out}
 
@@ -935,6 +938,7 @@ CONFIG_DEFAULTS = {
     "origin": None,
     "description": None,
     "allowed_signers": [],      # list of GPG key-ids allowed to sign .changes files
+    "restricted_components": [],  # components the web server keeps behind a password
 }
 
 
@@ -967,6 +971,25 @@ def _build_dist_config(name: str, defaults: dict, overrides: dict | None) -> dic
     if isinstance(signers, str):
         signers = [signers]
     cfg["allowed_signers"] = [str(s) for s in signers]
+
+    # restricted_components: components that the web server protects with HTTP
+    # authentication.  Nothing here enforces that -- it is the web server's
+    # job -- but recording it lets the web UI leave those components alone
+    # instead of making every visitor's browser ask for a password.
+    restricted = cfg.get("restricted_components") or []
+    if isinstance(restricted, str):
+        restricted = [restricted]
+    restricted = [str(r) for r in restricted]
+    unknown = [r for r in restricted if r not in cfg["components"]]
+    if unknown:
+        # Almost always a typo, and one that would silently hide nothing.
+        die(
+            f"Config error: 'restricted_components' for dist '{name}' lists "
+            f"{', '.join(repr(u) for u in unknown)}, which "
+            f"{'is' if len(unknown) == 1 else 'are'} not among its components "
+            f"({', '.join(cfg['components'])})."
+        )
+    cfg["restricted_components"] = restricted
 
     # sign_with is passed verbatim to gpg as a key id, so it MUST be a string.
     # YAML silently parses unquoted values like 0xDEADBEEF (hex) or all-digit
